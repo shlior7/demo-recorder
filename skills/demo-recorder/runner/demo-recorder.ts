@@ -300,13 +300,46 @@ export function resetCursor(x = 760, y = 480): void {
   lastStepAt = null;
 }
 
+// ── Motion curves — ported from OpenScreen (MIT, © 2025 Siddharth Vaddem, © 2025-2026 OpenScreen
+// contributors): src/lib/zoomMath/{mathUtils,constants}.ts and crates/compositor/src/cursor.rs.
+
+/** Critically damped spring, 0→1 with no overshoot: starts at rest, settles softly. */
+const SPRING_END = 1 - 8 * Math.exp(-7);
+const easeSpring = (t: number): number => {
+  const x = 7 * Math.min(1, Math.max(0, t));
+  return (1 - (1 + x) * Math.exp(-x)) / SPRING_END;
+};
+
+/** A zoom to `scale` lasts longer the deeper it goes: ~0.7 s at 1.25×, ~0.9 s at 1.7×. */
+const zoomTransitionMs = (scale: number): number => Math.round(600 + 550 * Math.log(Math.max(1, scale)));
+
+/** CSS `linear()` timing for a scale transition a → b: spring timing, the scale itself moving in log
+ *  space (a·(b/a)^e), so zooming in and out feel equally fast. CSS interpolates scale linearly, so
+ *  each stop is the progress at which that linear interpolation reaches the log-space scale. */
+function zoomEasing(a: number, b: number, stops = 40): string {
+  if (Math.abs(b - a) < 1e-3) return 'linear';
+  const pts = Array.from({ length: stops + 1 }, (_, i) => {
+    const t = i / stops;
+    const p = (a * (b / a) ** easeSpring(t) - a) / (b - a);
+    return `${p.toFixed(4)} ${(t * 100).toFixed(1)}%`;
+  });
+  return `linear(${pts.join(', ')})`;
+}
+
+/** Click bounce for the fake cursor (260 ms): pressed down to 0.76×, then a rebound to 1.16×. */
+const CLICK_BOUNCE: Keyframe[] = Array.from({ length: 21 }, (_, i) => {
+  const e = i / 20;
+  const k = e < 0.38 ? 1 - Math.sin((e / 0.38) * Math.PI) * 0.24 : 1 + Math.sin(((e - 0.38) / 0.62) * Math.PI) * 0.16;
+  return { offset: e, transform: `scale(${k.toFixed(3)})` };
+});
+
 /** Inject a macOS-style arrow cursor that follows real mouse movements. Idempotent. Appended to
  *  `<html>`, not `<body>` (React/Next/Vue roots reconcile body children away), and must run AFTER
  *  hydration (pre-hydration injection can trigger a hydration mismatch). Re-call after a full
  *  navigation — it no-ops if the cursor already exists. */
 export async function installCursor(page: Page): Promise<void> {
   await page
-    .evaluate((id) => {
+    .evaluate(({ id, bounce }) => {
       if (document.getElementById(id)) return;
       const c = document.createElement('div');
       c.id = id;
@@ -319,7 +352,7 @@ export async function installCursor(page: Page): Promise<void> {
         'z-index:2147483647',
         'pointer-events:none',
         'filter:drop-shadow(0 1px 2px rgba(0,0,0,.4))',
-        'transition:transform .08s ease',
+        'transform-origin:0 0', // the tip: a click bounce scales around the point clicked
       ].join(';');
       // macOS arrow — tip at (0,0) so left/top can be set straight to the pointer coords.
       c.innerHTML =
@@ -335,9 +368,8 @@ export async function installCursor(page: Page): Promise<void> {
         },
         { passive: true }
       );
-      document.addEventListener('mousedown', () => (c.style.transform = 'scale(.85)'), { passive: true });
-      document.addEventListener('mouseup', () => (c.style.transform = 'scale(1)'), { passive: true });
-    }, CURSOR_ID)
+      document.addEventListener('mousedown', () => c.animate(bounce, { duration: 260 }), { passive: true });
+    }, { id: CURSOR_ID, bounce: CLICK_BOUNCE })
     .catch(() => {});
 }
 
@@ -963,40 +995,54 @@ export async function actAndWait(
 
 /** Zoom the camera in on a viewport point. Pair with `zoomOut`; prefer `withZoom`. */
 export async function zoomToPoint(page: Page, x: number, y: number, scale = 1.7 * (Number(motionCfg.zoom) || 1)): Promise<void> {
+  const ms = zoomTransitionMs(scale);
   await page
     .evaluate(
-      ({ x, y, scale }) => {
+      ({ x, y, scale, ms, easing }) => {
         // Zoom root: a fixed layer marked by withZoom (side panel, drawer) or <body>. Scaling body
         // would re-anchor fixed descendants to it and throw them off-screen on a scrolled page.
         const root = (document.querySelector('[data-demo-zoom-root]') as HTMLElement) ?? document.body;
         if (root === document.body) document.documentElement.style.overflow = 'hidden';
         const r = root.getBoundingClientRect(); // origin is in the root's own box, not the viewport
-        root.style.transition = 'transform 420ms cubic-bezier(0.2, 0.8, 0.2, 1)';
+        // an old Chrome (DEMO_CHROMIUM) without CSS linear() keeps the previous ease-out curve
+        const ease = CSS.supports('transition-timing-function', easing) ? easing : 'cubic-bezier(0.2, 0.8, 0.2, 1)';
+        root.style.transition = `transform ${ms}ms ${ease}`;
         root.style.transformOrigin = `${x - r.left}px ${y - r.top}px`;
         root.style.transform = `scale(${scale})`;
+        root.dataset.demoZoomScale = String(scale); // zoomOut reverses from it
         if (root !== document.body) root.style.zIndex = '2147483000';
       },
-      { x, y, scale }
+      { x, y, scale, ms, easing: zoomEasing(1, scale) }
     )
     .catch(() => {});
-  await wait(page, 460);
+  await wait(page, ms + 40);
 }
 
 /** Reverse `zoomToPoint`. */
 export async function zoomOut(page: Page): Promise<void> {
   await clearCallouts(page); // drawn in zoomed coordinates — stale once we zoom out
+  const scale = await page
+    .evaluate(() => Number(((document.querySelector('[data-demo-zoom-root]') as HTMLElement) ?? document.body).dataset.demoZoomScale) || 1)
+    .catch(() => 1);
+  const ms = zoomTransitionMs(scale);
   await page
-    .evaluate(() => {
-      ((document.querySelector('[data-demo-zoom-root]') as HTMLElement) ?? document.body).style.transform = '';
-    })
+    .evaluate(
+      ({ ms, easing }) => {
+        const root = (document.querySelector('[data-demo-zoom-root]') as HTMLElement) ?? document.body;
+        if (CSS.supports('transition-timing-function', easing)) root.style.transition = `transform ${ms}ms ${easing}`;
+        root.style.transform = '';
+      },
+      { ms, easing: zoomEasing(scale, 1) }
+    )
     .catch(() => {});
-  await wait(page, 460);
+  await wait(page, ms + 40);
   await page
     .evaluate(() => {
       const el = (document.querySelector('[data-demo-zoom-root]') as HTMLElement) ?? document.body;
       el.style.transition = '';
       el.style.transformOrigin = '';
       el.style.zIndex = '';
+      delete el.dataset.demoZoomScale;
       el.removeAttribute('data-demo-zoom-root');
       document.documentElement.style.overflow = '';
     })
