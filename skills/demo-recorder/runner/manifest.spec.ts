@@ -8,6 +8,7 @@
  *   "failOn": [{ "text": "/Error code: \\d{3}/" }], // waits fail fast when this shows
  *   "localStorage": { "app:onboarding:": "done" }, // pre-seen popups (key prefix → value)
  *   "look": { "hud": { "position": "bottom" } },   // demo.configure() override
+ *   "autoZoom": true,                              // the camera zooms on clicks/typing by itself (= look.motion.autoZoom)
  *   "routes": [{ "url": "/api/ai/chat", "method": "POST", "json": { "job_id": "r1" } },
  *              { "url": "/api/ai/chat/status", "responses": [{ "json": {…} }, { "json": {…} }] }],
  *   "steps": [
@@ -51,7 +52,7 @@ async function run(page: Page, steps: Json[]): Promise<void> {
       else if (s.click) await demo.click(page, loc(page, s.click));
       else if (s.tap) await demo.tap(page, loc(page, s.tap));
       else if (s.type) await demo.slowType(page, loc(page, s.type), s.text ?? '', s.delay);
-      else if (s.press) await page.keyboard.press(s.press);
+      else if (s.press) await demo.press(page, s.press);
       else if (s.wait !== undefined) await (demo.DRY_RUN ? undefined : page.waitForTimeout(s.wait));
       else if (s.waitFor) {
         const target = loc(page, s.waitFor), timeout = s.timeout ?? 30_000;
@@ -75,6 +76,7 @@ async function run(page: Page, steps: Json[]): Promise<void> {
 test(M.title ?? 'demo', async ({ page }) => {
   demo.resetCursor();
   if (M.look) demo.configure(M.look);
+  if (M.autoZoom !== undefined) demo.configure({ motion: { autoZoom: !!M.autoZoom } });
   if (M.forbid) demo.forbid(M.forbid); // adds to project.json's forbid/failOn (applied by the fixture)
   if (M.failOn) demo.failOn(...M.failOn.map((l: Json) => loc(page, l)));
   if (M.localStorage) await demo.fakeLocalStorage(page, M.localStorage);

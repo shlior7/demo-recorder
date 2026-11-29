@@ -3,9 +3,10 @@
 ## OpenScreen
 
 The zoom timing (critically damped spring ease, log-space scale, duration growing with the zoom depth)
-and the cursor's click bounce in `skills/demo-recorder/runner/demo-recorder.ts` are ported from
+the cursor's click bounce and the auto-zoom shot rules (`motion.autoZoom`) in
+`skills/demo-recorder/runner/demo-recorder.ts` are ported from
 [OpenScreen](https://github.com/getopenscreen/openscreen) (`src/lib/zoomMath/`,
-`crates/compositor/src/cursor.rs`).
+`crates/compositor/src/cursor.rs`, `src/lib/ai-edition/timeline/zoom-suggestions.ts`).
 
 ```
 MIT License

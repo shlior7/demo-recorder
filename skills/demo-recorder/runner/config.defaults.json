@@ -45,6 +45,7 @@
   "motion": {
     "zoom": 1,
     "cursor": 1,
-    "pop": false
+    "pop": false,
+    "autoZoom": false
   }
 }
