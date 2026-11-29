@@ -34,6 +34,7 @@ const ALLOWED = {
   'voice.energy': ['calm', 'warm', 'upbeat', 'rainbow'],
   audience: ['none', 'dev', 'exec', 'pm'],
   'motion.pop': ['true', 'false'],
+  'motion.autoZoom': ['true', 'false'],
 };
 
 // audience → a preset under the user's own settings (anything set explicitly still wins). The caption

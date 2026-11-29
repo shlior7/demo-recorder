@@ -51,6 +51,8 @@ exports.actAndWait = actAndWait;
 exports.zoomToPoint = zoomToPoint;
 exports.zoomOut = zoomOut;
 exports.withZoom = withZoom;
+exports.autoDepth = autoDepth;
+exports.press = press;
 const test_1 = require("@playwright/test");
 Object.defineProperty(exports, "expect", { enumerable: true, get: function () { return test_1.expect; } });
 const node_child_process_1 = require("node:child_process");
@@ -126,6 +128,10 @@ function begin() {
     shotCount = 0;
     forbidden = [];
     failWatch = [];
+    autoShot = null;
+    wideSince = -Infinity;
+    explicitZoom = 0;
+    beatZoomed = false;
 }
 /** Write the take's timeline for post-production: `captions.json` (+ the look), `segments.json`
  *  (fast-forwards and cuts), `steps.json` (one verify-frame per caption/callout). Pass a directory
@@ -156,6 +162,7 @@ exports.test = test_1.test.extend({
         if (project.localStorage && Object.keys(project.localStorage).length)
             await fakeLocalStorage(page, project.localStorage);
         await use(page);
+        await closeWide(page).catch(() => { }); // the video ends on the whole page
         await letCaptionBeRead(page).catch(() => { }); // the last caption (and its voice) gets its full time on screen
         tts?.proc.kill();
         tts = null;
@@ -186,7 +193,7 @@ const userCfg = (() => {
 const POST_PRODUCTION = !!process.env.DEMO_CAPTIONS_FILE;
 let hudCfg = { position: POST_PRODUCTION ? 'top' : 'overlay', size: 'md', theme: 'dark', wpm: 180, minMs: 1500, readingTime: true, hold: 1200, ...userCfg.hud };
 let calloutCfg = { color: '#f43f5e', ring: true, inShots: true, ...userCfg.callout };
-let motionCfg = { zoom: 1, cursor: 1, pop: false, pace: 1, typeCapMs: 3500, ...userCfg.motion };
+let motionCfg = { zoom: 1, cursor: 1, pop: false, pace: 1, typeCapMs: 3500, autoZoom: false, ...userCfg.motion };
 /** Per-spec override of the persisted look, e.g. `demo.configure({ hud: { position: 'bottom' } })`. */
 function configure(o) {
     hudCfg = { ...hudCfg, ...o.hud };
@@ -301,13 +308,42 @@ function resetCursor(x = 760, y = 480) {
     mouse = { x, y };
     lastStepAt = null;
 }
+// ── Motion curves — ported from OpenScreen (MIT, © 2025 Siddharth Vaddem, © 2025-2026 OpenScreen
+// contributors): src/lib/zoomMath/{mathUtils,constants}.ts and crates/compositor/src/cursor.rs.
+/** Critically damped spring, 0→1 with no overshoot: starts at rest, settles softly. */
+const SPRING_END = 1 - 8 * Math.exp(-7);
+const easeSpring = (t) => {
+    const x = 7 * Math.min(1, Math.max(0, t));
+    return (1 - (1 + x) * Math.exp(-x)) / SPRING_END;
+};
+/** A zoom to `scale` lasts longer the deeper it goes: ~0.7 s at 1.25×, ~0.9 s at 1.7×. */
+const zoomTransitionMs = (scale) => Math.round(600 + 550 * Math.log(Math.max(1, scale)));
+/** CSS `linear()` timing for a scale transition a → b: spring timing, the scale itself moving in log
+ *  space (a·(b/a)^e), so zooming in and out feel equally fast. CSS interpolates scale linearly, so
+ *  each stop is the progress at which that linear interpolation reaches the log-space scale. */
+function zoomEasing(a, b, stops = 40) {
+    if (Math.abs(b - a) < 1e-3)
+        return 'linear';
+    const pts = Array.from({ length: stops + 1 }, (_, i) => {
+        const t = i / stops;
+        const p = (a * (b / a) ** easeSpring(t) - a) / (b - a);
+        return `${p.toFixed(4)} ${(t * 100).toFixed(1)}%`;
+    });
+    return `linear(${pts.join(', ')})`;
+}
+/** Click bounce for the fake cursor (260 ms): pressed down to 0.76×, then a rebound to 1.16×. */
+const CLICK_BOUNCE = Array.from({ length: 21 }, (_, i) => {
+    const e = i / 20;
+    const k = e < 0.38 ? 1 - Math.sin((e / 0.38) * Math.PI) * 0.24 : 1 + Math.sin(((e - 0.38) / 0.62) * Math.PI) * 0.16;
+    return { offset: e, transform: `scale(${k.toFixed(3)})` };
+});
 /** Inject a macOS-style arrow cursor that follows real mouse movements. Idempotent. Appended to
  *  `<html>`, not `<body>` (React/Next/Vue roots reconcile body children away), and must run AFTER
  *  hydration (pre-hydration injection can trigger a hydration mismatch). Re-call after a full
  *  navigation — it no-ops if the cursor already exists. */
 async function installCursor(page) {
     await page
-        .evaluate((id) => {
+        .evaluate(({ id, bounce }) => {
         if (document.getElementById(id))
             return;
         const c = document.createElement('div');
@@ -321,7 +357,7 @@ async function installCursor(page) {
             'z-index:2147483647',
             'pointer-events:none',
             'filter:drop-shadow(0 1px 2px rgba(0,0,0,.4))',
-            'transition:transform .08s ease',
+            'transform-origin:0 0', // the tip: a click bounce scales around the point clicked
         ].join(';');
         // macOS arrow — tip at (0,0) so left/top can be set straight to the pointer coords.
         c.innerHTML =
@@ -333,9 +369,8 @@ async function installCursor(page) {
             c.style.left = `${e.clientX}px`;
             c.style.top = `${e.clientY}px`;
         }, { passive: true });
-        document.addEventListener('mousedown', () => (c.style.transform = 'scale(.85)'), { passive: true });
-        document.addEventListener('mouseup', () => (c.style.transform = 'scale(1)'), { passive: true });
-    }, CURSOR_ID)
+        document.addEventListener('mousedown', () => c.animate(bounce, { duration: 260 }), { passive: true });
+    }, { id: CURSOR_ID, bounce: CLICK_BOUNCE })
         .catch(() => { });
 }
 /** After goto: settle + hydrate, then install the cursor. The canonical opener for a recorded flow. */
@@ -370,6 +405,9 @@ async function fakeLocalStorage(page, values) {
 async function hud(page, text, opts = {}) {
     if (text === lastCaption)
         return;
+    await autoWide(page, 'new caption'); // a new beat opens wide
+    if (text)
+        beatZoomed = false;
     await letCaptionBeRead(page); // never cut the previous caption short
     const synthAt = (Date.now() - t0) / 1000;
     const voice = text ? await voiceFor(text, opts.voice) : null;
@@ -445,6 +483,8 @@ async function paint(page, text, voice) {
 async function callout(page, target, text, opts = {}) {
     const { keep = false, ring = calloutCfg.ring, replace = true } = opts;
     const holdMs = Math.max(opts.holdMs ?? 0, readMs(text)); // never shorter than its reading time
+    if (autoShot && !(await inShot(target)))
+        await autoWide(page, 'callout outside the shot');
     await reveal(page, target);
     const box = await stableBox(page, target);
     if (!box)
@@ -720,16 +760,20 @@ async function assertAllowed(locator) {
 /** Glide to a locator, then real-click it (keeps the fake-cursor tracking consistent). */
 async function click(page, locator) {
     await assertAllowed(locator);
+    await autoFrame(page, locator);
     await moveTo(page, locator);
     await locator.click();
+    autoHit();
     await wait(page, 250);
 }
 /** Glide, then dispatch a click straight to the handler — for elements that animate or reflow so
  *  Playwright's real click never reaches "stable" (framer-motion items, ⋯ menus, close ×). */
 async function tap(page, locator) {
     await assertAllowed(locator);
+    await autoFrame(page, locator);
     await moveTo(page, locator);
     await locator.dispatchEvent('click');
+    autoHit();
     await wait(page, 250);
 }
 /** Glide to a field, select existing text, then type visibly one char at a time — new text
@@ -739,6 +783,7 @@ async function slowType(page, field, text, delayMs = 95) {
     const cap = Number(motionCfg.typeCapMs ?? 3500);
     if (cap > 0)
         delayMs = Math.min(delayMs, Math.max(20, cap / Math.max(1, text.length)));
+    await autoFrame(page, field, false); // typing keeps a shot that frames the field, never starts one
     await moveTo(page, field);
     await field.click();
     await field.press('ControlOrMeta+a');
@@ -747,6 +792,7 @@ async function slowType(page, field, text, delayMs = 95) {
         await field.fill(text);
     else
         await field.pressSequentially(text, { delay: Math.round(delayMs * pace()) });
+    autoHit();
     await wait(page, 500);
 }
 /** Click a control only some paths show (a confirm a single-select picker skips, a "what's new"
@@ -757,12 +803,15 @@ async function clickIfShown(page, locator, appearMs = 1500) {
     if (!(await locator.isVisible({ timeout: appearMs }).catch(() => false)))
         return false;
     await assertAllowed(locator);
+    await autoFrame(page, locator);
     await moveTo(page, locator);
     const clicked = await locator.click({ timeout: 1500 }).then(() => true, async (error) => {
         if (await locator.isVisible().catch(() => false))
             throw error;
         return false;
     });
+    if (clicked)
+        autoHit();
     await wait(page, 250);
     return clicked;
 }
@@ -777,6 +826,7 @@ async function shot(page, name, opts = {}) {
         return;
     (0, node_fs_1.mkdirSync)(dir, { recursive: true });
     const { target, pad = 24, highlight = !!target, fullPage = false } = opts;
+    await autoWide(page, 'still'); // a still never carries the zoom
     const file = (0, node_path_1.join)(dir, `${String(++shotCount).padStart(2, '0')}-${name.replace(/[^\w-]+/g, '-')}.png`);
     const start = (Date.now() - t0) / 1000;
     // The raw video's clock runs a frame or two behind Date.now() - t0, so whatever changes right at
@@ -895,9 +945,11 @@ async function actAndWait(page, trigger, caption, opts = {}) {
     const { busy, holdMs = 1200, timeoutMs = 180_000, fastForward: ff = 8 } = opts;
     await (0, test_1.expect)(trigger).toBeEnabled({ timeout: 15_000 });
     await hud(page, `${caption} — working…`);
+    await autoFrame(page, trigger);
     await moveTo(page, trigger);
     const startedAt = Date.now();
     await trigger.click();
+    autoHit();
     await parkCursor(page);
     let timedOut = false;
     await fastForward(page, async () => {
@@ -931,42 +983,55 @@ async function actAndWait(page, trigger, caption, opts = {}) {
 // put their root directly on <html> won't zoom — then skip zoom.
 /** Zoom the camera in on a viewport point. Pair with `zoomOut`; prefer `withZoom`. */
 async function zoomToPoint(page, x, y, scale = 1.7 * (Number(motionCfg.zoom) || 1)) {
+    const ms = zoomTransitionMs(scale);
     await page
-        .evaluate(({ x, y, scale }) => {
+        .evaluate(({ x, y, scale, ms, easing }) => {
         // Zoom root: a fixed layer marked by withZoom (side panel, drawer) or <body>. Scaling body
         // would re-anchor fixed descendants to it and throw them off-screen on a scrolled page.
         const root = document.querySelector('[data-demo-zoom-root]') ?? document.body;
         if (root === document.body)
             document.documentElement.style.overflow = 'hidden';
         const r = root.getBoundingClientRect(); // origin is in the root's own box, not the viewport
-        root.style.transition = 'transform 420ms cubic-bezier(0.2, 0.8, 0.2, 1)';
+        // an old Chrome (DEMO_CHROMIUM) without CSS linear() keeps the previous ease-out curve
+        const ease = CSS.supports('transition-timing-function', easing) ? easing : 'cubic-bezier(0.2, 0.8, 0.2, 1)';
+        root.style.transition = `transform ${ms}ms ${ease}`;
         root.style.transformOrigin = `${x - r.left}px ${y - r.top}px`;
         root.style.transform = `scale(${scale})`;
+        root.dataset.demoZoomScale = String(scale); // zoomOut reverses from it
         if (root !== document.body)
             root.style.zIndex = '2147483000';
-    }, { x, y, scale })
+    }, { x, y, scale, ms, easing: zoomEasing(1, scale) })
         .catch(() => { });
-    await wait(page, 460);
+    await wait(page, ms + 40);
 }
 /** Reverse `zoomToPoint`. */
 async function zoomOut(page) {
     await clearCallouts(page); // drawn in zoomed coordinates — stale once we zoom out
+    const scale = await page
+        .evaluate(() => Number((document.querySelector('[data-demo-zoom-root]') ?? document.body).dataset.demoZoomScale) || 1)
+        .catch(() => 1);
+    const ms = zoomTransitionMs(scale);
     await page
-        .evaluate(() => {
-        (document.querySelector('[data-demo-zoom-root]') ?? document.body).style.transform = '';
-    })
+        .evaluate(({ ms, easing }) => {
+        const root = document.querySelector('[data-demo-zoom-root]') ?? document.body;
+        if (CSS.supports('transition-timing-function', easing))
+            root.style.transition = `transform ${ms}ms ${easing}`;
+        root.style.transform = '';
+    }, { ms, easing: zoomEasing(scale, 1) })
         .catch(() => { });
-    await wait(page, 460);
+    await wait(page, ms + 40);
     await page
         .evaluate(() => {
         const el = document.querySelector('[data-demo-zoom-root]') ?? document.body;
         el.style.transition = '';
         el.style.transformOrigin = '';
         el.style.zIndex = '';
+        delete el.dataset.demoZoomScale;
         el.removeAttribute('data-demo-zoom-root');
         document.documentElement.style.overflow = '';
     })
         .catch(() => { });
+    wideSince = videoMs();
 }
 /** Wait until `target`'s box stops moving (async content still landing reflows it). */
 async function stableBox(page, target, timeoutMs = 3000) {
@@ -992,6 +1057,16 @@ async function stableBox(page, target, timeoutMs = 3000) {
 async function withZoom(page, target, action, opts = {}) {
     const { holdMs = 500, margin = 24 } = opts;
     const scale = (opts.scale ?? 1.7) * (Number(motionCfg.zoom) || 1); // motion.zoom (audience) scales any step's own scale too
+    await autoWide(page, 'zoom step');
+    explicitZoom++; // the step's own zoom: autoFrame stands by inside it
+    try {
+        await zoomStep(page, target, action, scale, holdMs, margin);
+    }
+    finally {
+        explicitZoom--;
+    }
+}
+async function zoomStep(page, target, action, scale, holdMs, margin) {
     await moveTo(page, target);
     const box = await stableBox(page, target);
     const vp = page.viewportSize();
@@ -1012,9 +1087,7 @@ async function withZoom(page, target, action, opts = {}) {
         await page.evaluate(() => document.querySelector('[data-demo-zoom-root]')?.removeAttribute('data-demo-zoom-root')).catch(() => { });
         return action();
     }
-    // origin o keeps [lo, hi] on screen after scaling: m ≤ s·lo − (s−1)·o and s·hi − (s−1)·o ≤ v − m
-    const fit = (lo, hi, v) => Math.min(Math.max((lo + hi) / 2, (s * hi - v + margin) / (s - 1)), (s * lo - margin) / (s - 1));
-    await zoomToPoint(page, fit(box.x, box.x + box.width, vp.width), fit(box.y, box.y + box.height, vp.height), s);
+    await zoomToPoint(page, fitOrigin(box.x, box.x + box.width, vp.width, s, margin), fitOrigin(box.y, box.y + box.height, vp.height, s, margin), s);
     try {
         await action();
     }
@@ -1022,6 +1095,155 @@ async function withZoom(page, target, action, opts = {}) {
         await wait(page, holdMs);
         await zoomOut(page);
     }
+}
+/** Zoom origin on one axis that keeps [lo, hi] on screen at scale s, `margin` px from the edges:
+ *  m ≤ s·lo − (s−1)·o and s·hi − (s−1)·o ≤ v − m. Centred on the span when it can be. */
+function fitOrigin(lo, hi, v, s, margin) {
+    return Math.min(Math.max((lo + hi) / 2, (s * hi - v + margin) / (s - 1)), (s * lo - margin) / (s - 1));
+}
+// ── Auto-zoom (motion.autoZoom) ─────────────────────────────────────────────
+//
+// The camera plans its own shots from the actions, the way an editor would — the rules of OpenScreen's
+// click planner (src/lib/ai-edition/timeline/zoom-suggestions.ts, MIT, see THIRD-PARTY-NOTICES.md),
+// decided step by step while recording instead of afterwards, and SPARSER: a zoom is the exception
+// (few zooms read as emphasis, a zoom per action as noise):
+// - the take opens wide: nothing zooms in during its first OPENING_WIDE_MS of video;
+// - only a click / tap on a SMALL target starts a shot: the deepest of 1.8×, 1.5× (× motion.zoom) that
+//   frames it with a SHOT_FIT_MARGIN margin; a bigger target, and typing into a field, play wide;
+// - at most one shot per caption beat (the beat's first qualifying click);
+// - the next action whose target is still in frame keeps the shot (typing included);
+// - a target outside the frame, a new caption, a callout outside the frame, a still, a `zoom` step
+//   and the end of the take go wide — once the shot has held MIN_SHOT_HOLD_MS and SHOT_TAIL_MS has
+//   passed since its last action (to show what the action did);
+// - after going wide the camera stays wide MIN_WIDE_BETWEEN_MS before zooming again;
+// - the take ends wide, CLOSING_WIDE_MS before its end.
+// Times are video time: cuts and fast-forwards are taken out (videoMs).
+const OPENING_WIDE_MS = 2500;
+const CLOSING_WIDE_MS = 1000;
+const SHOT_TAIL_MS = 1500;
+const MIN_SHOT_HOLD_MS = 1800;
+const MIN_WIDE_BETWEEN_MS = 8000; // OpenScreen: 1500 (its anti-yo-yo floor); ours keeps zooms rare
+const SHOT_FIT_MARGIN = 0.12;
+const AUTO_DEPTHS = [1.8, 1.5]; // no 1.25×: a target that only fits a shallow zoom isn't worth one
+let autoShot = null;
+let wideSince = -Infinity; // video ms the camera last came back from a zoom (none yet: the opening rule covers the start)
+let explicitZoom = 0; // > 0 inside a `zoom` step
+let beatZoomed = false; // this caption beat already had its shot
+/** Video time (ms) of now: raw time minus what cuts and fast-forwards take out of the final video. */
+function videoMs() {
+    const raw = (Date.now() - t0) / 1000;
+    let v = raw;
+    for (const s of segments) {
+        const a = Math.max(0, s.start);
+        const b = Math.min(raw, s.end);
+        if (b > a)
+            v -= (b - a) * (1 - 1 / s.factor);
+    }
+    return v * 1000;
+}
+/** The deepest auto depth that frames a w×h box in a vw×vh viewport with the fit margin, or 0. */
+function autoDepth(w, h, vw, vh) {
+    const k = Number(motionCfg.zoom) || 1;
+    for (const d of AUTO_DEPTHS) {
+        const s = d * k;
+        if (s >= 1.08 && s * (w / vw + 2 * SHOT_FIT_MARGIN) <= 1 && s * (h / vh + 2 * SHOT_FIT_MARGIN) <= 1)
+            return s;
+    }
+    return 0;
+}
+/** Is `target` (its box on screen now, zoomed) inside the current shot's frame, off its very edge? */
+async function inShot(target) {
+    const box = await target.boundingBox().catch(() => null);
+    if (!box || !autoShot)
+        return false;
+    const page = target.page();
+    const vp = page.viewportSize();
+    if (!vp)
+        return false;
+    const e = 0.03; // a target touching the frame's edge reads as cut off
+    return box.x >= vp.width * e && box.y >= vp.height * e && box.x + box.width <= vp.width * (1 - e) && box.y + box.height <= vp.height * (1 - e);
+}
+/** A shot's action just happened: its tail runs from here. */
+function autoHit() {
+    if (autoShot)
+        autoShot.lastHitAt = videoMs();
+}
+/** Bring the camera back to wide if an auto shot is up — after its minimum hold and its tail. */
+async function autoWide(page, why) {
+    if (!autoShot)
+        return;
+    const still = await page.evaluate(() => !!document.body.dataset.demoZoomScale).catch(() => false);
+    if (still) {
+        const now = videoMs();
+        const left = Math.max(autoShot.inAt + MIN_SHOT_HOLD_MS, autoShot.lastHitAt + SHOT_TAIL_MS) - now;
+        if (left > 0)
+            await wait(page, left);
+        console.log(`[auto-zoom] out (${why})`);
+        autoShot = null;
+        await zoomOut(page);
+    }
+    else
+        autoShot = null; // a navigation dropped the zoom already
+}
+/** Before an action on `target`: keep the shot if the target is in it, else go wide, then — for a
+ *  click (`zoomIn`) — zoom in on the target if the rules allow (see the header above). */
+async function autoFrame(page, target, zoomIn = true) {
+    if (!motionCfg.autoZoom || explicitZoom || exports.DRY_RUN)
+        return;
+    if (autoShot) {
+        const zoomed = await page.evaluate(() => !!document.body.dataset.demoZoomScale).catch(() => false);
+        if (!zoomed)
+            autoShot = null; // a navigation reset the page
+        else if (await inShot(target))
+            return;
+        else
+            await autoWide(page, 'next target outside the shot');
+    }
+    const now = videoMs();
+    if (!zoomIn || beatZoomed || now < OPENING_WIDE_MS || now - wideSince < MIN_WIDE_BETWEEN_MS)
+        return;
+    const vp = page.viewportSize();
+    if (!vp)
+        return;
+    await reveal(page, target);
+    const box = await stableBox(page, target, 1500);
+    if (!box)
+        return;
+    const s = autoDepth(box.width, box.height, vp.width, vp.height);
+    if (!s)
+        return; // too big to magnify
+    // <body> is the only layer the auto camera zooms: a target in a fixed layer or behind a dialog plays wide
+    const blocked = (await page.locator('[role="dialog"]:visible, [role="alertdialog"]:visible').count().catch(() => 0)) > 0 ||
+        (await target
+            .evaluate((el) => {
+            for (let e = el; e && e !== document.body; e = e.parentElement)
+                if (getComputedStyle(e).position === 'fixed')
+                    return true;
+            return false;
+        })
+            .catch(() => true));
+    if (blocked)
+        return;
+    const mx = vp.width * SHOT_FIT_MARGIN;
+    const my = vp.height * SHOT_FIT_MARGIN;
+    const ox = fitOrigin(box.x, box.x + box.width, vp.width, s, mx);
+    const oy = fitOrigin(box.y, box.y + box.height, vp.height, s, my);
+    console.log(`[auto-zoom] in ${s.toFixed(2)}×`);
+    await zoomToPoint(page, ox, oy, s);
+    autoShot = { s, ox, oy, inAt: videoMs(), lastHitAt: videoMs() };
+    beatZoomed = true;
+}
+/** End of take: wide, and held wide CLOSING_WIDE_MS. */
+async function closeWide(page) {
+    if (!autoShot)
+        return;
+    await autoWide(page, 'end of take');
+    await wait(page, CLOSING_WIDE_MS);
+}
+/** A key press (Enter after typing, Escape): part of the current shot, if one is up. */
+async function press(page, key) {
+    await page.keyboard.press(key);
+    autoHit();
 }
 exports.demo = {
     DRY_RUN: exports.DRY_RUN,
@@ -1057,5 +1279,7 @@ exports.demo = {
     configure,
     zoomToPoint,
     zoomOut,
+    press,
+    autoDepth,
     withZoom,
 };

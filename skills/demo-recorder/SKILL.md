@@ -194,7 +194,7 @@ once the locators work.
 Step types: `goto` `start` `request` `caption` `hud` `click` `tap` `type` `press` `wait` `waitFor`
 (`state: hidden`, fast-forwarded) `actAndWait` `zoom` (nested `do`) `callout` `clearCallouts`
 `shot` `snapshot`; any step can be `"optional": true`. Top level: `title` `baseUrl` `auth` `forbid` `failOn`
-`localStorage` `look` `routes` (`responses: [...]` for sequential polls — last one repeats).
+`localStorage` `look` `autoZoom` `routes` (`responses: [...]` for sequential polls — last one repeats).
 Locators (`LOC`): `"Text"` | `{ role, name, exact }` | `{ testId }` | `{ text }` | `{ label }` |
 `{ placeholder }` | `{ css }` + `in` (scope LOC), `nth`, `first`; `"/re/i"` strings are regexes.
 Full reference: header of `runner/manifest.spec.ts`.
@@ -253,6 +253,12 @@ Baked-in lessons (don't relearn):
 - `zoom` waits for the target to stop reflowing, fits it on screen (wide cards don't crop), zooms a
   `position:fixed` layer (side panel) itself instead of the page, and skips while a dialog is open.
   Zoom only the 2–4 moments that ARE the feature, after async content has fully landed.
+- `"autoZoom": true` (or `motion.autoZoom`) lets the camera place a few zooms itself: at most one per
+  caption beat, on the beat's first click/tap on a SMALL target (deep enough for 1.5–1.8×), never on
+  typing or big targets, never in the first 2.5 s, and 8 s wide between zooms. Nearby actions stay in the
+  shot; a far target, a new caption, a callout outside the frame, a `shot` and the end go wide. Good when
+  you don't want to pick the moments; explicit `zoom` steps still work under it and give full control.
+  The run log says what it did: `[auto-zoom] in 1.80×` / `out (why)`.
 - `callout`/`shot`/cursor moves scroll a target out from under a sticky/fixed header first (plain
   scroll-into-view treats it as visible); a target hidden by a modal or the zoom is not auto-fixed.
 - Waits > ~2 s go in `waitFor`/`actAndWait`/`fastForward` → played 8× faster with a ⏩ caption. Never

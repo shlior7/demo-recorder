@@ -72,6 +72,7 @@ type MotionConfig = {
     pop: boolean;
     pace: number;
     typeCapMs: number;
+    autoZoom: boolean;
 };
 /** Per-spec override of the persisted look, e.g. `demo.configure({ hud: { position: 'bottom' } })`. */
 export declare function configure(o: {
@@ -216,6 +217,10 @@ export declare function withZoom(page: Page, target: Locator, action: () => Prom
     holdMs?: number;
     margin?: number;
 }): Promise<void>;
+/** The deepest auto depth that frames a w×h box in a vw×vh viewport with the fit margin, or 0. */
+export declare function autoDepth(w: number, h: number, vw: number, vh: number): number;
+/** A key press (Enter after typing, Escape): part of the current shot, if one is up. */
+export declare function press(page: Page, key: string): Promise<void>;
 export declare const demo: {
     DRY_RUN: boolean;
     begin: typeof begin;
@@ -250,5 +255,7 @@ export declare const demo: {
     configure: typeof configure;
     zoomToPoint: typeof zoomToPoint;
     zoomOut: typeof zoomOut;
+    press: typeof press;
+    autoDepth: typeof autoDepth;
     withZoom: typeof withZoom;
 };
