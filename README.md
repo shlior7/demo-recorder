@@ -181,10 +181,11 @@ that binary instead.
 
 Steps: `goto` `start` `request` `caption` `hud` `click` `tap` `type` `press` `wait` `waitFor`
 `actAndWait` `zoom` `callout` `clearCallouts` `shot` `snapshot` (any step can be `"optional": true`).
-Or let the camera place the zooms: `"autoZoom": true` at the top of a manifest zooms in on each click
-or typed field (deep enough to frame it, never in the opening 2.5 s), keeps one shot for nearby actions,
-and goes wide for a far target, a new caption, a still and the end of the take — see
-[`examples/todomvc-autozoom.json`](examples/todomvc-autozoom.json). The zoom timing and these shot rules
+Or let the camera place a few zooms itself: `"autoZoom": true` at the top of a manifest zooms at most once
+per caption beat, on its first click on a small target (never on typing or big targets, never in the opening
+2.5 s, 8 s wide between zooms), keeps the shot for nearby actions, and goes wide for a far target, a new
+caption, a still and the end of the take — see [`examples/todomvc-autozoom.json`](examples/todomvc-autozoom.json),
+which zooms once, on completing a todo. The zoom timing and the shot rules
 come from [OpenScreen](https://github.com/getopenscreen/openscreen) (MIT).
 Locators: `"Text"`, `{ role, name }`, `{ testId }`, `{ label }`, `{ placeholder }`, `{ text }`,
 `{ css }`, scoped with `"in"`. `routes` replay network responses (e.g. an AI endpoint) for
@@ -278,7 +279,7 @@ on another machine are kept. Recordings of private work should go to a host with
 | `callout.textColor`, `callout.font`, `callout.css` | the callout bubble's text colour, font family, raw CSS |
 | `audience` | `none` (default) · `dev` (dry) · `exec` (flattering) · `pm` (over the top): a preset of voice energy, caption size, motion and pace under your own settings. Also `--audience`, a manifest's or project.json's `"audience"` |
 | `motion.zoom`, `motion.cursor`, `motion.pop` | × every zoom's scale, × cursor glide time and arc, callouts bounce in with a pulsing ring |
-| `motion.autoZoom` | `true` = the camera zooms on clicks and typing by itself (same as a manifest's `"autoZoom": true`) |
+| `motion.autoZoom` | `true` = the camera places a few zooms itself, at most one per caption beat (same as a manifest's `"autoZoom": true`) |
 | `speed` | default pace of a take (`--speed` wins) |
 | `share.pr`, `share.jira` | `always` · `ask` · `never` |
 | `share.video` | `attach` · `page` · `link` |

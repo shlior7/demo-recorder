@@ -129,8 +129,9 @@ function begin() {
     forbidden = [];
     failWatch = [];
     autoShot = null;
-    wideSince = 0;
+    wideSince = -Infinity;
     explicitZoom = 0;
+    beatZoomed = false;
 }
 /** Write the take's timeline for post-production: `captions.json` (+ the look), `segments.json`
  *  (fast-forwards and cuts), `steps.json` (one verify-frame per caption/callout). Pass a directory
@@ -405,6 +406,8 @@ async function hud(page, text, opts = {}) {
     if (text === lastCaption)
         return;
     await autoWide(page, 'new caption'); // a new beat opens wide
+    if (text)
+        beatZoomed = false;
     await letCaptionBeRead(page); // never cut the previous caption short
     const synthAt = (Date.now() - t0) / 1000;
     const voice = text ? await voiceFor(text, opts.voice) : null;
@@ -780,7 +783,7 @@ async function slowType(page, field, text, delayMs = 95) {
     const cap = Number(motionCfg.typeCapMs ?? 3500);
     if (cap > 0)
         delayMs = Math.min(delayMs, Math.max(20, cap / Math.max(1, text.length)));
-    await autoFrame(page, field);
+    await autoFrame(page, field, false); // typing keeps a shot that frames the field, never starts one
     await moveTo(page, field);
     await field.click();
     await field.press('ControlOrMeta+a');
@@ -1100,30 +1103,32 @@ function fitOrigin(lo, hi, v, s, margin) {
 }
 // ── Auto-zoom (motion.autoZoom) ─────────────────────────────────────────────
 //
-// The camera plans its own shots from the actions, the way an editor would — the rules and numbers
-// of OpenScreen's click planner (src/lib/ai-edition/timeline/zoom-suggestions.ts, MIT, see
-// THIRD-PARTY-NOTICES.md), decided step by step while recording instead of afterwards:
+// The camera plans its own shots from the actions, the way an editor would — the rules of OpenScreen's
+// click planner (src/lib/ai-edition/timeline/zoom-suggestions.ts, MIT, see THIRD-PARTY-NOTICES.md),
+// decided step by step while recording instead of afterwards, and SPARSER: a zoom is the exception
+// (few zooms read as emphasis, a zoom per action as noise):
 // - the take opens wide: nothing zooms in during its first OPENING_WIDE_MS of video;
-// - a click / tap / typed field zooms in on its target, at the deepest of 1.25×, 1.5×, 1.8× (× motion.zoom)
-//   that still frames it with a SHOT_FIT_MARGIN margin; a target too big for 1.25× stays wide;
-// - the next action whose target is still in frame keeps the shot (one zoom for a run of nearby actions);
+// - only a click / tap on a SMALL target starts a shot: the deepest of 1.8×, 1.5× (× motion.zoom) that
+//   frames it with a SHOT_FIT_MARGIN margin; a bigger target, and typing into a field, play wide;
+// - at most one shot per caption beat (the beat's first qualifying click);
+// - the next action whose target is still in frame keeps the shot (typing included);
 // - a target outside the frame, a new caption, a callout outside the frame, a still, a `zoom` step
 //   and the end of the take go wide — once the shot has held MIN_SHOT_HOLD_MS and SHOT_TAIL_MS has
 //   passed since its last action (to show what the action did);
-// - after going wide the camera stays wide MIN_WIDE_BETWEEN_MS before zooming again (no yo-yo); an
-//   action in that window plays wide;
+// - after going wide the camera stays wide MIN_WIDE_BETWEEN_MS before zooming again;
 // - the take ends wide, CLOSING_WIDE_MS before its end.
 // Times are video time: cuts and fast-forwards are taken out (videoMs).
 const OPENING_WIDE_MS = 2500;
 const CLOSING_WIDE_MS = 1000;
 const SHOT_TAIL_MS = 1500;
 const MIN_SHOT_HOLD_MS = 1800;
-const MIN_WIDE_BETWEEN_MS = 1500;
+const MIN_WIDE_BETWEEN_MS = 8000; // OpenScreen: 1500 (its anti-yo-yo floor); ours keeps zooms rare
 const SHOT_FIT_MARGIN = 0.12;
-const AUTO_DEPTHS = [1.8, 1.5, 1.25];
+const AUTO_DEPTHS = [1.8, 1.5]; // no 1.25×: a target that only fits a shallow zoom isn't worth one
 let autoShot = null;
-let wideSince = 0; // video ms the camera last came back to wide
+let wideSince = -Infinity; // video ms the camera last came back from a zoom (none yet: the opening rule covers the start)
 let explicitZoom = 0; // > 0 inside a `zoom` step
+let beatZoomed = false; // this caption beat already had its shot
 /** Video time (ms) of now: raw time minus what cuts and fast-forwards take out of the final video. */
 function videoMs() {
     const raw = (Date.now() - t0) / 1000;
@@ -1180,9 +1185,9 @@ async function autoWide(page, why) {
     else
         autoShot = null; // a navigation dropped the zoom already
 }
-/** Before an action on `target`: keep the shot if the target is in it, else go wide, then zoom in on
- *  the target if the rules allow (see the header above). */
-async function autoFrame(page, target) {
+/** Before an action on `target`: keep the shot if the target is in it, else go wide, then — for a
+ *  click (`zoomIn`) — zoom in on the target if the rules allow (see the header above). */
+async function autoFrame(page, target, zoomIn = true) {
     if (!motionCfg.autoZoom || explicitZoom || exports.DRY_RUN)
         return;
     if (autoShot) {
@@ -1195,7 +1200,7 @@ async function autoFrame(page, target) {
             await autoWide(page, 'next target outside the shot');
     }
     const now = videoMs();
-    if (now < OPENING_WIDE_MS || now - wideSince < MIN_WIDE_BETWEEN_MS)
+    if (!zoomIn || beatZoomed || now < OPENING_WIDE_MS || now - wideSince < MIN_WIDE_BETWEEN_MS)
         return;
     const vp = page.viewportSize();
     if (!vp)
@@ -1226,6 +1231,7 @@ async function autoFrame(page, target) {
     console.log(`[auto-zoom] in ${s.toFixed(2)}×`);
     await zoomToPoint(page, ox, oy, s);
     autoShot = { s, ox, oy, inAt: videoMs(), lastHitAt: videoMs() };
+    beatZoomed = true;
 }
 /** End of take: wide, and held wide CLOSING_WIDE_MS. */
 async function closeWide(page) {
