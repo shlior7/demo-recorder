@@ -158,6 +158,12 @@ export declare function forbid(patterns: (RegExp | string)[]): void;
 export declare function failOn(...locators: Locator[]): void;
 /** Glide to a locator, then real-click it (keeps the fake-cursor tracking consistent). */
 export declare function click(page: Page, locator: Locator): Promise<void>;
+/** Glide to `handle`, press, glide to a point on `to` and release. `at` is in fractions of `to`'s box from its
+ *  top-left (default: the centre), so a slider is `drag(page, thumb, rail, { x: 0.75 })`. */
+export declare function drag(page: Page, handle: Locator, to: Locator, at?: {
+    x?: number;
+    y?: number;
+}): Promise<void>;
 /** Glide, then dispatch a click straight to the handler — for elements that animate or reflow so
  *  Playwright's real click never reaches "stable" (framer-motion items, ⋯ menus, close ×). */
 export declare function tap(page: Page, locator: Locator): Promise<void>;
@@ -231,6 +237,7 @@ export declare const demo: {
     parkCursor: typeof parkCursor;
     click: typeof click;
     clickIfShown: typeof clickIfShown;
+    drag: typeof drag;
     tap: typeof tap;
     slowType: typeof slowType;
     actAndWait: typeof actAndWait;
