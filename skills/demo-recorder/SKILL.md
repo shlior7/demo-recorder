@@ -27,6 +27,18 @@ $DEMO_HOME/
 <repo>/.demo-recorder/project.json    optional TEAM variant of project.json (committed, no `root`)
 ```
 
+## Who records
+
+If your session built the thing being shown, have a **separate agent on a smaller model, with a fresh context**,
+record it: a builder carries its whole build into every turn and starts fixing code mid-take. You write only the
+brief: URL and auth, the flow one line per beat, the state already prepared, and a manifest or spec that **already
+passes `--dry-run`**. **No passing dry run, no recording** — fix the app first. Each beat in it asserts the result
+it should produce: a dry run proves only that the steps run, so a click that changes nothing still passes.
+
+The recorder runs that dry run again before filming, never edits product code, data or settings, never stages a
+result, and stops at the first failing step with the step, the error and a screenshot. No paid action on camera.
+Time box: 20 minutes.
+
 ## 0. Project settings — create once, then reuse
 
 **Start every request with one call** — `"$S/record-demo.sh" brief [--pr N]` prints the resolved
@@ -200,7 +212,7 @@ Locators (`LOC`): `"Text"` | `{ role, name, exact }` | `{ testId }` | `{ text }`
 Full reference: header of `runner/manifest.spec.ts`.
 
 **Spec** (`.spec.ts`) when you need real logic (loops, branching, computed values):
-`import { test, expect, demo } from 'demo-recorder'` — same toolkit: `demo.narrate/hud/click/clickIfShown/tap/
+`import { test, expect, demo } from 'demo-recorder'` — same toolkit: `demo.narrate/hud/click/clickIfShown/drag/tap/
 slowType/actAndWait/fastForward/withZoom/callout/clearCallouts/shot/snapshot/forbid/failOn/
 fakeLocalStorage/configure/loc/waitForCaption` (`waitForCaption` = let the caption on screen finish being read/spoken, e.g. before playing media with sound).
 

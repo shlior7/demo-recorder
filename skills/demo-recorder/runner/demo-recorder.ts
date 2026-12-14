@@ -744,6 +744,20 @@ export async function click(page: Page, locator: Locator): Promise<void> {
   await wait(page, 250);
 }
 
+/** Glide to `handle`, press, glide to a point on `to` and release. `at` is in fractions of `to`'s box from its
+ *  top-left (default: the centre), so a slider is `drag(page, thumb, rail, { x: 0.75 })`. */
+export async function drag(page: Page, handle: Locator, to: Locator, at: { x?: number; y?: number } = {}): Promise<void> {
+  await assertAllowed(handle);
+  await moveTo(page, handle);
+  await handle.hover(); // fails like a click would when the handle is hidden or covered
+  const box = await to.boundingBox();
+  if (!box) throw new Error('demo.drag: the drop target is not visible');
+  await page.mouse.down();
+  await humanMove(page, box.x + box.width * (at.x ?? 0.5), box.y + box.height * (at.y ?? 0.5));
+  await page.mouse.up();
+  await wait(page, 250);
+}
+
 /** Glide, then dispatch a click straight to the handler — for elements that animate or reflow so
  *  Playwright's real click never reaches "stable" (framer-motion items, ⋯ menus, close ×). */
 export async function tap(page: Page, locator: Locator): Promise<void> {
@@ -1078,6 +1092,7 @@ export const demo = {
   parkCursor,
   click,
   clickIfShown,
+  drag,
   tap,
   slowType,
   actAndWait,
