@@ -115,6 +115,9 @@ git diff "$B"...HEAD -- '*.tsx' '*.jsx' '*.vue' '*.svelte' '*.html' '*.css'
 - A server only counts if its `[branch]` is the one being demoed — a server from another worktree
   serves other code and the take silently shows nothing. The user may already run the branch:
   reuse it for read-only flows.
+- **`up` → `down`, always.** Whatever `up` started, run `"$S/record-demo.sh" down` once the last take
+  is recorded (and on giving up), before handing back. `up` detaches with nohup, so a skipped `down`
+  leaves dev servers running for days.
 - **Never kill or restart the user's servers.** Need the branch on busy ports? `up --root
   <worktree>` with a project whose `start[]` uses free ports (env/flags: Vite `--port N
   --strictPort`, Next `-p N`, `PORT=N`), pointing the UI at your API via the env/proxy var the dev
