@@ -1,0 +1,33 @@
+# A pushed version tag gets a release with the `npm pack` tarball attached. Repos that use the toolkit
+# depend on that tarball, never on `github:shlior7/demo-recorder#<tag>`: a git dependency makes Yarn
+# download the repo and pack it in a child process on every cold install.
+name: release
+
+on:
+  push:
+    tags: ['v*']
+
+permissions:
+  contents: write
+
+jobs:
+  tarball:
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+      - name: The tag matches package.json
+        run: test "v$(node -p 'require("./package.json").version')" = "$GITHUB_REF_NAME"
+      - name: Pack
+        run: npm pack --ignore-scripts
+      - name: Attach the tarball to the release
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          f="demo-recorder-${GITHUB_REF_NAME#v}.tgz"
+          gh release view "$GITHUB_REF_NAME" >/dev/null 2>&1 || gh release create "$GITHUB_REF_NAME" --verify-tag --generate-notes
+          # No --clobber: a published tarball never changes under a lockfile that pinned its checksum.
+          gh release upload "$GITHUB_REF_NAME" "$f"
+          echo "\`$f\` sha256 \`$(sha256sum "$f" | cut -d' ' -f1)\`" >> "$GITHUB_STEP_SUMMARY"

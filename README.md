@@ -111,11 +111,16 @@ while writing a demo; film once it passes.
 ### The toolkit in your own Playwright specs
 
 A repo that already films demos with its own e2e harness (its fixtures, seeded data, mock modes) can
-import the same toolkit instead of keeping a copy. Pin a release tag:
+import the same toolkit instead of keeping a copy. Depend on a release's tarball (each `v*` tag gets one,
+built by `.github/workflows/release.yml`), or commit that tarball and use `file:`:
 
 ```json
-"devDependencies": { "demo-recorder": "github:shlior7/demo-recorder#v0.9.0" }
+"devDependencies": { "demo-recorder": "https://github.com/shlior7/demo-recorder/releases/download/v0.9.0/demo-recorder-0.9.0.tgz" }
 ```
+
+Not `github:shlior7/demo-recorder#v0.9.0`: a git dependency makes Yarn download the repo and pack it in a
+child process on every cold install, and from Yarn 4.19 it is refused unless `approvedGitRepositories`
+lists it.
 
 ```ts
 import { demo } from 'demo-recorder'; // @playwright/test is a peer dependency: your own copy is used
